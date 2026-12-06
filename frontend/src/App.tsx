@@ -12,6 +12,7 @@ import ReviewerDashboard from './pages/ReviewerDashboard'
 import ReviewerDetail from './pages/ReviewerDetail'
 import ChiefDashboard from './pages/ChiefDashboard'
 import ChiefWorkspace from './pages/ChiefWorkspace'
+import TransferConsole from './pages/TransferConsole'
 
 const HOME_BY_ROLE: Record<string, string> = {
   author: '/author',
@@ -27,6 +28,7 @@ function TopNav() {
   if (!user) return null
   const links: { to: string; label: string; roles: string[] }[] = [
     { to: HOME_BY_ROLE[user.role], label: '我的工作台', roles: [user.role] },
+    { to: '/transfer', label: '跨刊转投', roles: ['author', 'editor', 'reviewer', 'chief'] },
     { to: '/calendar', label: '模拟日历 / 时间线', roles: ['author', 'editor', 'reviewer', 'chief'] },
   ]
   return (
@@ -90,6 +92,7 @@ export default function App() {
       <Route path="/login" element={<Login />} />
       <Route path="/" element={<HomeRedirect />} />
       <Route path="/calendar" element={<RequireAuth><CalendarPage /></RequireAuth>} />
+      <Route path="/transfer" element={<RequireAuth roles={['author', 'editor', 'reviewer', 'chief']}><TransferConsole /></RequireAuth>} />
 
       <Route path="/author" element={<RequireAuth roles={['author']}><AuthorDashboard /></RequireAuth>} />
       <Route path="/author/manuscripts/:id" element={<RequireAuth roles={['author']}><AuthorDetail /></RequireAuth>} />

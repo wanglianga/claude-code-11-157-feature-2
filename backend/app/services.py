@@ -29,8 +29,9 @@ from app.constants import (
     MS_REVISION,
     MS_REVIEWING,
     MS_SUBMITTED,
-    MS_WITHDRAWN,
-    REL_RELEASED,
+    MS_TRANSFER_CLOSED,
+    MS_TRANSFER_FROZEN,
+    MS_WITHDRAWN,    REL_RELEASED,
     REL_UNRELEASED,
     RND_ANON_CHECK,
     RND_CLOSED_WITHDRAWN,
@@ -39,6 +40,7 @@ from app.constants import (
     RND_RECRUITING,
     RND_REPORTS_READY,
     RND_REVIEWING,
+    RND_TRANSFER_FROZEN,
     RES_CHANGED,
     RES_DRAFT,
     RES_NOT_ADOPTED,
@@ -142,6 +144,18 @@ def ensure_editor_owns(m: Manuscript, user: User) -> None:
         raise WorkflowError("仅责任编辑可执行该操作", 403)
     if m.responsible_editor_id != user.id:
         raise WorkflowError("您不是该稿件当前的责任编辑，无权操作（责任编辑可能已变更）", 403)
+
+
+def ensure_source_not_frozen(m: Manuscript) -> None:
+    """转投冻结 / 已转投关闭的稿件不得开展新的正式审稿流程。
+
+    只读查看、撤稿、转投办理与解冻不受影响；这里拦截的是“会让正式评审推进”的动作。
+    唯一在办状态：冻结期间原刊不再推进，目标刊仅做只读核查（见 transfers.py）。
+    """
+    if m.status in (MS_TRANSFER_FROZEN, MS_TRANSFER_CLOSED):
+        label = "转投冻结" if m.status == MS_TRANSFER_FROZEN else "已转投关闭"
+        raise WorkflowError(f"该稿当前处于“{label}”，不能开展新的正式审稿（邀约/接受/交报告/开轮/建议/决定一律暂停）；"
+                            "仅可办理转投交接，或由作者中止、编辑明确解冻后恢复。", 409)
 
 
 # ---------------------------------------------------------------- 匿名检查 / 补正
@@ -355,6 +369,7 @@ def send_invitation(db: Session, rnd: ReviewRound, editor: User, reviewer_id: in
                     deadline_days: int | None, note: str) -> ReviewAssignment:
     m = get_manuscript_or_404(db, rnd.manuscript_id)
     ensure_editor_owns(m, editor)
+    ensure_source_not_frozen(m)
     if m.status == MS_WITHDRAWN or rnd.status == RND_CLOSED_WITHDRAWN:
         raise WorkflowError("稿件已撤稿，不能再发邀请", 409)
     if not rnd.anonymity_passed or rnd.status == RND_ANON_CHECK:
@@ -446,6 +461,8 @@ def accept_assignment(db: Session, a: ReviewAssignment, reviewer: User) -> tuple
     if a.reviewer_id != reviewer.id:
         raise WorkflowError("这不是分配给您的评审任务", 403)
     rnd = a.round
+    _m = get_manuscript_or_404(db, rnd.manuscript_id)
+    ensure_source_not_frozen(_m)
     with round_lock(rnd.id):
         db.refresh(a)
         if a.status in FORMAL_ASG_STATUSES:
@@ -537,6 +554,10 @@ def submit_report(db: Session, a: ReviewAssignment, reviewer: User, payload) -> 
     m = get_manuscript_or_404(db, rnd.manuscript_id)
     now_dt = clock_mod.now(db)
     now = clock_mod.to_iso(now_dt)
+
+    # 转投冻结/已关闭：不接受新的正式报告；若属任务已关闭的晚交，仍允许但记为非正规。
+    if m.status in (MS_TRANSFER_FROZEN, MS_TRANSFER_CLOSED) and a.status != ASG_WITHDRAWN:
+        raise WorkflowError("稿件处于转投冻结/已转投关闭，不能提交新的正式报告", 409)
 
     if a.report is not None:
         raise WorkflowError("报告原件已提交且不可覆写；如需补充意见请使用“补充意见”，另留记录", 409)
@@ -741,6 +762,7 @@ def valid_formal_reports(db: Session, rnd: ReviewRound) -> list[ReviewReport]:
 def set_recommendation(db: Session, rnd: ReviewRound, editor: User, recommendation: str, rationale: str):
     m = get_manuscript_or_404(db, rnd.manuscript_id)
     ensure_editor_owns(m, editor)
+    ensure_source_not_frozen(m)
     reports = valid_formal_reports(db, rnd)
     if len(reports) < 2:
         raise WorkflowError(f"本轮仅有 {len(reports)} 份有效报告，须两份齐备后才能提出建议", 409)
@@ -767,6 +789,7 @@ def set_recommendation(db: Session, rnd: ReviewRound, editor: User, recommendati
 
 def issue_decision(db: Session, rnd: ReviewRound, chief: User, payload) -> Decision:
     m = get_manuscript_or_404(db, rnd.manuscript_id)
+    ensure_source_not_frozen(m)
     rec = db.query(EditorRecommendation).filter(EditorRecommendation.round_id == rnd.id).first()
     if rec is None:
         raise WorkflowError("责任编辑尚未提出建议，主编不能直接发决定", 409)
@@ -818,6 +841,8 @@ def issue_decision(db: Session, rnd: ReviewRound, chief: User, payload) -> Decis
         m.status = MS_REJECTED
 
     rnd.status = RND_DECIDED
+    # 原刊若据此发出终结决定，则本作品的未结束转投一律按既有决定关闭（不自动复活）
+    _close_open_transfers_on_source_decision(db, m, chief, payload.decision)
     event(db, type="decision", title=f"主编签发决定：{payload.decision}",
           detail="主编独立确认后发出正式决定（不按意见票数自动判定）；决定信与最终要求已对作者开放",
           actor_id=chief.id, actor_name=chief.display_name, role=chief.role,
@@ -925,6 +950,7 @@ def submit_revision(db: Session, package_id: int, user: User, payload) -> Revisi
 
     # 新稿同样强制匿名扫描（服务端）
     m = get_manuscript_or_404(db, pkg.manuscript_id)
+    ensure_source_not_frozen(m)
     tokens = _identity_tokens(db)
     findings = scan_text(payload.content, tokens)
     for fig in payload.figures or []:
@@ -981,8 +1007,10 @@ def _identity_tokens(db: Session) -> list[str]:
 
 def withdraw_manuscript(db: Session, m: Manuscript, user: User, reason: str) -> Manuscript:
     ensure_author_owns(m, user)
-    if m.status in (MS_WITHDRAWN, MS_ACCEPTED, MS_REJECTED):
+    if m.status in (MS_WITHDRAWN, MS_ACCEPTED, MS_REJECTED, MS_TRANSFER_CLOSED):
         raise WorkflowError(f"稿件当前状态（{m.status}）不能撤稿", 409)
+    # 先取消本作品的未结束转投（撤稿即中止；目标核查保留为未采用记录）
+    _cancel_open_transfers_on_withdraw(db, m, user, reason)
     now = iso_now(db)
     m.status = MS_WITHDRAWN
     m.withdrawn_at = now
@@ -1036,3 +1064,52 @@ def reassign_editor(db: Session, m: Manuscript, chief: User, editor_id: int, not
           actor_id=chief.id, actor_name=chief.display_name, role=chief.role, manuscript_id=m.id)
     db.commit()
     return m
+
+
+# ---------------------------------------------------------------- 转投联动（延迟导入避免循环依赖）
+
+def _open_transfers_for_manuscript(db: Session, m: Manuscript):
+    from app.models import TransferRequest
+    from app.constants import TR_OPEN_STATUSES
+    return db.query(TransferRequest).filter(
+        TransferRequest.source_manuscript_id == m.id,
+        TransferRequest.status.in_(TR_OPEN_STATUSES),
+    ).all()
+
+
+def _close_open_transfers_on_source_decision(db: Session, m: Manuscript, chief: User, decision: str) -> None:
+    from app import transfers
+    from app.constants import RCPT_TARGET_REJECTED
+    rows = _open_transfers_for_manuscript(db, m)
+    for tr in rows:
+        if tr.status == "active":
+            continue  # 已交接完成的归属另行存档，不在原刊决定范围内
+        tr.status = "failed"
+        tr.failed_at = iso_now(db)
+        tr.fail_reason = f"原刊已按既有终结决定（{decision}）关闭，转投终止"
+        tr.needs_source_action = False
+        transfers.add_receipt(db, tr, RCPT_TARGET_REJECTED,
+                              detail=f"原刊签发终结决定（{decision}），转投未成；原刊不复活、目标不激活")
+        event(db, type="transfer_closed_by_decision", title="原刊终结决定关闭未结束转投",
+              detail=f"原刊签发 {decision}，本作品未结束转投按既有决定关闭；目标核查保留为未采用记录。",
+              actor_id=chief.id, actor_name=chief.display_name, role=chief.role,
+              manuscript_id=m.id, round_id=tr.source_round_id)
+
+
+def _cancel_open_transfers_on_withdraw(db: Session, m: Manuscript, user: User, reason: str) -> None:
+    """作者撤稿 = 中止所有未结束转投；目标已做核查保留为未采用记录；原刊解冻后随撤稿关闭。"""
+    from app import transfers
+    from app.constants import RCPT_CANCELLED
+    rows = _open_transfers_for_manuscript(db, m)
+    for tr in rows:
+        if tr.status in ("active", "cancelled", "failed"):
+            continue
+        if tr.source_closed_at:
+            # 原刊已关闭，撤稿无意义，交由目标侧拒收/激活；此处仅记录
+            continue
+        tr.status = "cancelled"
+        tr.cancelled_at = iso_now(db)
+        tr.updated_at = iso_now(db)
+        transfers._release_pending_target_checks(db, tr)
+        tr.needs_source_action = False  # 作者撤稿将把原刊一并关闭
+        transfers.add_receipt(db, tr, RCPT_CANCELLED, detail=f"作者撤稿中止转投：{reason or '作者撤稿'}")

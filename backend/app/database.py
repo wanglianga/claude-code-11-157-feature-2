@@ -2,7 +2,7 @@
 import os
 from pathlib import Path
 
-from sqlalchemy import create_engine, event
+from sqlalchemy import create_engine, event, text
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 
 from app import config
@@ -54,10 +54,58 @@ def get_engine():
     return _engine
 
 
+def _add_missing_columns(engine):
+    """轻量迁移：为旧库补齐新增列（create_all 不会给既有表加列）。
+
+    仅覆盖本次跨刊转投特性引入的增量列；SQLite ADD COLUMN 对已有数据安全。
+    """
+    insp = __import__("sqlalchemy").inspect(engine)
+    existing = set(insp.get_table_names())
+    wanted = {
+        "users": [("journal_id", "INTEGER")],
+        "manuscripts": [
+            ("journal_id", "INTEGER"),
+            ("work_ref", "VARCHAR(64) NOT NULL DEFAULT ''"),
+            ("origin_code", "VARCHAR(32) DEFAULT ''"),
+            ("origin_journal_id", "INTEGER"),
+            ("origin_transfer_id", "INTEGER"),
+        ],
+    }
+    with engine.begin() as conn:
+        for table, cols in wanted.items():
+            if table not in existing:
+                continue
+            have = {c["name"] for c in insp.get_columns(table)}
+            for name, ddl in cols:
+                if name not in have:
+                    conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"))
+
+
 def init_db():
     get_engine()
     from app import models  # noqa: F401  确保模型已注册
     Base.metadata.create_all(_engine)
+    _add_missing_columns(_engine)
+    _backfill_legacy_journal_links()
+
+
+def _backfill_legacy_journal_links():
+    """旧数据缺 work_ref / journal_id 时回填，保证转投不变量可用。"""
+    from app.models import Journal, Manuscript
+    session = SessionLocal()
+    try:
+        first_journal = session.query(Journal).order_by(Journal.id).first()
+        jid = first_journal.id if first_journal else None
+        for m in session.query(Manuscript).all():
+            if not m.work_ref:
+                m.work_ref = f"W-{m.id}"
+            if m.journal_id is None and jid is not None:
+                m.journal_id = jid
+        session.commit()
+    except Exception:
+        session.rollback()
+    finally:
+        session.close()
 
 
 def get_db():

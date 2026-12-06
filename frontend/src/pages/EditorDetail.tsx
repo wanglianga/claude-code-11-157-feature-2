@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
-import { get, post, errText, ASG_STATUS_COLOR, DECISION_LABELS } from '../api'
+import { get, post, errText, ASG_STATUS_COLOR, DECISION_LABELS, TRANSFER_STATUS_COLOR } from '../api'
 import { Banner, Button, Card, Empty, Loading, Modal, StatusPill, Tabs, useAsync } from '../components/ui'
 import { DocText, FigureList } from '../components/Figures'
+import { TransferDetail } from '../components/TransferPanel'
 
-type TabKey = 'overview' | 'candidates' | 'reports' | 'recommend'
+type TabKey = 'overview' | 'candidates' | 'reports' | 'recommend' | 'transfer'
 
 const REC_LABEL: Record<string, string> = { accept: '接收倾向', minor_revise: '小修', major_revise: '大修', reject: '拒稿' }
 
@@ -14,6 +15,7 @@ export default function EditorDetail() {
   const nav = useNavigate()
   const [tab, setTab] = useState<TabKey>('overview')
   const m = useAsync<any>(() => get(`/editor/manuscripts/${mid}`), [mid])
+  const transfers = useAsync<{ transfers: any[] }>(() => get('/transfer/source/queue'), [])
   const [roundId, setRoundId] = useState<number | null>(null)
   const [notice, setNotice] = useState<{ kind: string; text: string } | null>(null)
   const [busy, setBusy] = useState(false)
@@ -49,12 +51,16 @@ export default function EditorDetail() {
       {notice && <Banner kind={notice.kind === 'success' ? 'success' : 'error'}>{notice.text}</Banner>}
       {m.error && <Banner kind="error">{m.error}</Banner>}
 
-      <Tabs active={tab} onChange={(k) => setTab(k as TabKey)} tabs={[
-        { key: 'overview', label: '匿名检查与稿件' },
-        { key: 'candidates', label: '候选核准 / 邀约席位', count: round?.assignments?.length },
-        { key: 'reports', label: '报告审看 / 逐份发放', count: round?.reports?.length },
-        { key: 'recommend', label: '处理建议 / 决定跟踪' },
-      ]} />
+      {(() => {
+        const myTransfers = (transfers.data?.transfers || []).filter((t: any) => t.source_manuscript_id === mid)
+        return <Tabs active={tab} onChange={(k) => setTab(k as TabKey)} tabs={[
+          { key: 'overview', label: '匿名检查与稿件' },
+          { key: 'candidates', label: '候选核准 / 邀约席位', count: round?.assignments?.length },
+          { key: 'reports', label: '报告审看 / 逐份发放', count: round?.reports?.length },
+          { key: 'recommend', label: '处理建议 / 决定跟踪' },
+          { key: 'transfer', label: '跨刊转投', count: myTransfers.length || undefined },
+        ]} />
+      })()}
 
       {tab === 'overview' && <OverviewTab d={d} run={run} busy={busy} />}
       {tab === 'candidates' && (
@@ -63,6 +69,7 @@ export default function EditorDetail() {
       )}
       {tab === 'reports' && <ReportsTab round={round} run={run} busy={busy} />}
       {tab === 'recommend' && <RecommendTab d={d} round={round} run={run} busy={busy} />}
+      {tab === 'transfer' && <EditorTransferTab d={d} transfers={(transfers.data?.transfers || []).filter((t: any) => t.source_manuscript_id === mid)} run={run} busy={busy} reloadTransfers={transfers.reload} />}
 
       <Modal open={!!reasonModal} title={reasonModal?.title || ''} onClose={() => setReasonModal(null)}>
         <ReasonForm onCancel={() => setReasonModal(null)} onSubmit={async (reason) => {
@@ -386,6 +393,54 @@ function RecommendTab({ d, round, run, busy }: { d: any; round: any; run: any; b
           )}
         </Card>
       )}
+    </div>
+  )
+}
+
+/* ---------------- 跨刊转投（原刊编辑视角） ---------------- */
+function EditorTransferTab({ d, transfers, run, busy, reloadTransfers }: {
+  d: any; transfers: any[]; run: any; busy: boolean; reloadTransfers: () => void
+}) {
+  const [selected, setSelected] = useState<number | null>(transfers[0]?.id ?? null)
+  if (d.status === 'transfer_frozen' || d.status === 'transfer_closed') {
+    return (
+      <div>
+        <Banner kind="warn">本稿当前处于转投冻结/已转投关闭：原刊不能开展新的正式邀约、审稿、开轮、建议或签发决定。仅可办理转投交接，或由作者中止、编辑明确解冻后恢复。</Banner>
+        {transfers.length === 0 ? <Card><Empty text="暂无与本稿相关的转投办理。" /></Card> : (
+          <>
+            <Card title={`本稿的转投办理（${transfers.length}）`}>
+              <div className="item-list">
+                {transfers.map((t: any) => (
+                  <div key={t.id} className="item-card" style={selected === t.id ? { borderColor: 'var(--brand)' } : undefined} onClick={() => setSelected(t.id)}>
+                    <div className="ic-top"><div className="small muted mono">{t.source_journal?.name} → {t.target_journal?.name}</div>
+                      <StatusPill label={t.status_label} color={TRANSFER_STATUS_COLOR[t.status]} /></div>
+                    <div className="ic-meta"><span>转投#{t.id}</span><span>作品 {t.work_ref}</span>
+                      {t.needs_source_action && <span style={{ color: 'var(--orange)' }}>需原刊明确处理</span>}</div>
+                  </div>
+                ))}
+              </div>
+            </Card>
+            {selected && <TransferDetail id={selected} role="editor" onChanged={() => { reloadTransfers(); run(async () => {}, undefined) }} />}
+          </>
+        )}
+      </div>
+    )
+  }
+  return (
+    <div>
+      <Banner kind="info">责任编辑初审认为研究范围与本刊不符、尚未发出终结决定时，可经作者同意转同一出版组另一刊。请在作者端“跨刊转投”发起后，在此确认关闭原刊、明确解冻或重发关闭回执。</Banner>
+      <Card title="本稿的跨刊转投">
+        {transfers.length === 0
+          ? <Empty text="本稿尚无转投办理（由作者在稿件详情“跨刊转投”页发起）。" />
+          : <div className="item-list">{transfers.map((t: any) => (
+            <div key={t.id} className="item-card" style={selected === t.id ? { borderColor: 'var(--brand)' } : undefined} onClick={() => setSelected(t.id)}>
+              <div className="ic-top"><div className="small muted mono">{t.source_journal?.name} → {t.target_journal?.name}</div>
+                <StatusPill label={t.status_label} color={TRANSFER_STATUS_COLOR[t.status]} /></div>
+              <div className="ic-meta"><span>转投#{t.id}</span><span>作品 {t.work_ref}</span></div>
+            </div>
+          ))}</div>}
+      </Card>
+      {selected && transfers.length > 0 && <TransferDetail id={selected} role="editor" onChanged={() => { reloadTransfers(); run(async () => {}, undefined) }} />}
     </div>
   )
 }

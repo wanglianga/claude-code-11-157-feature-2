@@ -15,6 +15,7 @@
 - 正式返修须对全部必答条目逐条标记**已改位置**或说明**未采纳理由**，并回应主编最终要求；补齐后提交生成**新不可变稿与新评审轮**；旧报告永远引用旧稿，不自动算作新轮两份报告。未补齐的逐点回复可保存不可提交。
 - 作者撤稿后不再接收新正式意见，未完邀约/任务关闭；退出任务的晚交明确归属并标非正规；已开放内容保留交付说明，不宣称能远程收回。
 - 主编可变更责任编辑，**旧编辑对该稿的接口权限即时回收**。
+- **跨刊转投（同一出版组内两刊交接）**：责任编辑初审认为范围不符、尚未发出终结决定时，经作者同意可转到同组另一刊；采用**预接收（转投冻结）协议**，同一作品任一时刻至多一家刊物在办正式审稿；材料范围、审稿人许可、字段缺口、两刊状态与作者下一步并列可见（详见“三·B 跨刊转投”）。
 - 内置**可推进模拟日历**，所有业务时间戳由模拟时钟产生，可确定性复现“第2日合并建议 → 第3日试改 → 第5日保留意见与主编裁决 → 第6日正式返修 → 第8日新轮接收”的样例时序。
 
 ---
@@ -97,10 +98,80 @@ bash /workspace/157/scripts/verify.sh
 | `rev_zhao` | 审稿人（拒绝补人） | 赵启铭 | 北辰大学计算机学院；人机交互/可视化评估 |
 | `rev_sun` | 审稿人（作者回避表） | 孙岚 | 西江财经大学统计学院；与作者同基金项目 |
 | `rev_he` | 审稿人（作者回避表） | 何静姝 | 墨川出版社；曾与作者合写教材 |
+| `reviewer_target_wang` | **目标刊责任编辑** | 许清和 | 《数据出版研究》编辑部；办理目标刊收包/核查/承诺/激活 |
+| `chief_target_qin` | **目标刊主编** | 秦之渌 | 《数据出版研究》；可做目标刊总览与“回执丢失”演示 |
 
 样例稿：**J2026-001《科研论文中图表的证据功能与可读性评估——基于120篇信息可视化论文的混合研究》**，
 研究方向“信息可视化与学术传播”，附 `图1 概念框架`、`图2 数据流程`、`表1 图表类型分布` 清单；
 初始投稿正文末尾**故意保留了一段作者身份残留**（实名/机构/邮箱/电话/基金致谢），供“匿名补正”演练。
+
+**两家虚构刊物（同一出版组 `GK_GROUP`）**：
+
+| 刊代码 | 刊名 | 稿件号前缀 | 定位 |
+| --- | --- | --- | --- |
+| `TQ` | 《图情学报》 | `J2026` | 原刊；样例稿 J2026-001 所在 |
+| `DPS` | 《数据出版研究》 | `S2026` | 同组目标刊；必填字段含 `identity`（作者身份），转投激活后生成 `S2026-*` 新稿件号 |
+
+每刊的**稿件类型、必填字段、报告接受规则**均由刊配置提供（`GET /api/transfer/journals`），
+目标刊据此核查字段缺口与是否沿用获准报告。
+
+---
+
+## 三·B、跨刊转投（同一出版组内两刊交接）
+
+### 选择的协议：预接收（转投冻结）
+
+题目要求“选一套完整交接协议”。本系统采用 **预接收（转投冻结）**，不采用“先关原刊再送目标”：
+
+- **先关后送**：先结束原刊在办再送目标核查。协议更短、作者中止时少一份目标刊预检，但中间会出现**尚无任何刊物在办的空档**。
+- **预接收（本系统采用）**：原刊转为“禁止新审稿的转投冻结”，目标先**只读核查**并出**有期限的条件接收承诺**，原刊确认关闭（回执）后才激活目标。
+  好处：交接前始终有明确归属、减少正式接案空档；代价：多一次未必被采用的预检、需要承诺期限与（拒收/中止时）的取消协商。
+  两者都不会在两个刊物上同时“开展正式审稿”。
+
+### 状态机（`/api/transfer/...`）
+
+```
+draft ──submit──▶ frozen ──target receive──▶ target_checking ──commitment──▶ commitment
+   │                 │                                                          │
+   │                 └── cancel ──▶ cancelled（目标核查保留为未采用记录）        │ source 确认关闭（回执送达）
+   │                                                                          ▼
+   └────────────── cancel ───────────────▶ cancelled     awaiting_activation ──target activate──▶ active
+任意：目标 reject / 承诺过期 ──▶ failed（needs_source_action：原刊须明确处理）
+```
+
+- **同一作品唯一在办**：稿件带 `work_ref`（样例 `W-J2026-001`），`transfer_requests` 对“未结束状态”建**部分唯一索引**；
+  并发/双窗口创建只会放行一条（其余 409）。原刊冻结/关闭期间，邀请、接受、交报告、开新轮、提建议、签决定一律 409。
+- **材料转交范围**：正文、作者身份、给作者的评审意见**各自单独同意**；**给编辑的保密意见默认且固定不转**（无开关）。
+- **审稿人许可**：拟转的每份报告还需**原审稿人针对指定目标刊**单独许可（`TransferReportConsent`）。
+  **作者同意不能替代审稿人授权**；中途撤回后报告内容不再送出（目标侧 DTO 直接置空并标注“未获许可”）。
+- **字段缺口**：目标刊按刊配置 `required_fields` 核查，缺什么标什么（如未同意身份 → `identity` 标为尚缺），**不伪装完整**；
+  目标可收到“缺报告/缺字段”的包。
+- **沿用获准报告**：目标编辑逐份决定是否沿用；沿用必须保留**原报告出处**（`TransferImportedReport`），禁止回环把同一报告当作两份独立意见。
+- **只有唯一生效刊物正式审稿**：目标激活后生成新稿件号（`S2026-*`），保留作品关联与原报告出处；原刊关闭后**不自动复活**。
+
+### 失败/异常处理（均已测试）
+
+| 场景 | 处置 |
+| --- | --- |
+| 报告许可中途撤回 | 撤回后内容不送出；字段缺口重算；目标沿用被拒 |
+| 预接收承诺过期 | 推进日历时自动 `failed`；原刊仍冻结，需**编辑明确解冻**或按既有决定关闭；不自动发新学术结论 |
+| 原刊关闭回执丢失 | 目标 `activate` 409；原刊可“重发关闭回执”，再送达后才能激活 |
+| 作者在两个窗口同时改目标 | 部分唯一索引保证只一条未结束转投，第二个 409 |
+| 目标收到重复包 | `duplicate=true` 幂等登记：不重建核查任务、不重复计报告 |
+| 目标拒收（冻结阶段） | `failed` 且 `needs_source_action=true`，原刊编辑明确解冻/按既有决定关闭 |
+| 目标拒收（原刊已关闭） | 原刊不复活；作者得到**可带走材料与拒收说明**，可另行新投 |
+| 作者中止（已做核查） | `cancelled`，目标核查记 `retained_unused`（保留为未采用记录，**不宣称零成本**） |
+| 原刊签发终结决定 / 作者撤稿 | 本作品未结束转投按既有决定关闭/中止、核查保留 |
+
+### 页面入口
+
+顶部导航 **“跨刊转投”**（`/transfer`）按角色展示对应办理台：并列**材料转交范围、审稿人许可账本、字段缺口、两刊办理状态、作者下一步、核查记录与收据账本**。
+作者在稿件详情新增 **“跨刊转投”** 标签发起/同意/提交/中止；原刊编辑在稿件详情 “跨刊转投” 标签确认关闭/解冻/重发回执；目标刊编辑在办理台收包/核查/承诺/激活/沿用；审稿人在任务页许可或撤回。
+
+### 数据库/迁移
+
+新增 `journals`、`transfer_requests`、`transfer_receipts`、`transfer_check_records`、`transfer_report_consents`、`transfer_imported_reports` 表；
+稿件加 `journal_id / work_ref / origin_*`，账号加 `journal_id`。`init_db()` 会对旧 SQLite 库**自动补齐新增列并回填 `work_ref`**，旧卷无需清库。
 
 ---
 
@@ -125,9 +196,23 @@ bash /workspace/157/scripts/verify.sh
 
 - **争最后一席 / 重复接受**：测试 `tests/test_seat_race.py` 用双线程屏障并发接受同一空席，断言仅 1 人成功、落败邀约 `closed_full`、正式任务恰好 2 份。
 - **拒绝补人 / 超时 / 撤回 / 退出补席 / 晚交归属**：见 `tests/test_workflow_edges.py`。
-- **决定前撤稿**：作者在主编决定前撤稿 → 待回复邀约与已接受任务全部 `withdrawn(author_withdrawal)`，撤稿后编辑不能开放新意见/发邀请，被关闭任务的晚交记为非正规归属；撤稿前已开放意见保留可读并带说明。
+- **决定前撤稿**：作者在主编决定前撤稿 → 待回复邀约与已接受任务全部 `withdrawn(author_withdrawal)`，撤稿后编辑不能开放新意见/发邀请，被关闭任务的晚交记为正规归属之外的说明；撤稿前已开放意见保留可读并带说明。
 - **责任编辑换人回收**：`chief_zhou` 把稿件改派 `editor_gu` 后，`editor_chen` 访问该稿所有编辑接口均 403、队列中消失；`editor_gu` 正常。
 - **旧轮报告误挂新稿 / 匿名夹带 / 保密泄漏**：测试与黄金走查均有断言；作者角色遍历全部可访问接口（含 `/api/demo/events` 时间线）扫描保密标记与审稿人/作者真实姓名。
+
+**跨刊转投手工剧本**（配合“跨刊转投”办理台；也可直接跑 `scripts/transfer_walkthrough.py`）：
+
+1. 先把 J2026-001 走到第1轮两份**已开放**的可发报告（第1→2日剧本 1–4；可暂不签发决定）。
+2. `linzy` → 稿件详情「跨刊转投」→“发起跨刊转投”，选目标刊《数据出版研究》，勾选**正文 + 身份 + 可发意见**（保密意见固定不可选），创建。起草态下同意项仍可改。
+3. `rev_wang`、`rev_li` 在各自任务页「跨刊转投：我的报告许可」逐份**同意向该目标刊使用**（作者同意不能替代）。
+4. `linzy` 点“提交转投”→ 原刊进入**转投冻结**（此时 `editor_chen` 再发邀请/交报告均 409）。
+5. `reviewer_target_wang` 登录 →「跨刊转投」→ 选中该转投 →“接收材料包并开始只读核查”（非正式邀审）。
+6. **日历跳到第3日**（核查满 2 日）→ 目标编辑“提交核查结果”；缺什么勾什么（如未同意身份 → `identity` 尚缺）。
+7. 目标“出条件接收承诺”（设有效期，如 5 天）。
+8. `editor_chen` → 稿件详情「跨刊转投」→“确认关闭原刊（送达回执）”→ 状态 `awaiting_activation`，原刊 `transfer_closed`（不复活）。
+9. `reviewer_target_wang` → “核验回执 · 激活接手”→ 生成 `S2026-001`；对获准报告“沿用/不沿用”（沿用保留原出处）。
+10. 验证常青项：在 `TransferConsole` 中可见**材料转交范围、审稿人许可账本、字段缺口、两刊状态、作者下一步、核查记录与收据账本**；日历时间线含转投事件（作者/审稿人视角已脱敏）。
+11. 异常演练：`chief_target_qin` 可“模拟回执丢失”后再激活应 409，原刊“重发关闭回执”后成功；撤销版本（作者第1日中途中止）时目标核查记“未采用（保留记录）”。
 
 ---
 
@@ -135,17 +220,21 @@ bash /workspace/157/scripts/verify.sh
 
 所有验证均在本容器内真实执行（Python 虚拟环境 + Node 构建），结论只记录实际跑过的命令与结果。
 
-1. **后端自动化测试**（pytest，含并发、权限、状态机、安全隔离）：
+1. **后端自动化测试**（pytest，含并发、权限、状态机、安全隔离、跨刊转投不变量）：
 
    ```bash
    cd /workspace/157/backend
    .venv/bin/python -m pytest tests/ -q
-   # 结果：13 passed（约 17s）
+   # 结果：24 passed（约 40s）
    ```
 
    覆盖：黄金剧本 73 项断言（`test_golden.py`）、最后一席并发竞争与幂等（`test_seat_race.py`）、
    超时/撤回、退出补席与晚交归属、失效已开放报告的可见性与必答项排除、决定前撤稿、
-   编辑换人 403 回收、审稿人匿名视图与时间线脱敏、匿名门硬拦截、时钟不可回退。
+   编辑换人 403 回收、审稿人匿名视图与时间线脱敏、匿名门硬拦截、时钟不可回退；
+   以及跨刊转投（`test_transfer.py` 9 例 + `test_transfer_scenario.py`）：
+   预接收全流程与唯一在办、报告许可中途撤回（内容不送出）、承诺过期（原刊需明确解冻）、
+   关闭回执丢失（不能激活直到重发）、双窗口并发目标（只一条未结束转投）、重复包幂等、
+   中止保留核查记录、禁止回环目标、作者/目标保密隔离、主编总览不泄漏保密。
 
 2. **黄金样例端到端走查（ASGI TestClient，独立 SQLite）**：
 
@@ -155,7 +244,15 @@ bash /workspace/157/scripts/verify.sh
    # 结果：总计 73 项检查，失败 0 项，退出码 0（逐日打印第1→8日操作与断言）
    ```
 
-3. **真实 HTTP 栈走查**（uvicorn + httpx 适配，独立 8001 端口与数据库）：
+3. **跨刊转投样例走查（预接收协议，独立 SQLite）**：
+
+   ```bash
+   cd /workspace/157/backend
+   .venv/bin/python ../scripts/transfer_walkthrough.py
+   # 结果：总计 19 项检查，失败 0 项（目标收包→只读核查≥2日→条件承诺→原刊关闭回执→激活→沿用获准报告）
+   ```
+
+4. **真实 HTTP 栈走查**（uvicorn + httpx 适配，独立端口与数据库）：
 
    ```bash
    JOURNAL_DB_PATH=data/live_check.db .venv/bin/python -m app.seed --reset
@@ -164,20 +261,21 @@ bash /workspace/157/scripts/verify.sh
    # 结果：LIVE HTTP 走查：73 项检查，失败 0 项
    ```
 
-4. **前端类型检查 + 生产构建**：
+5. **前端类型检查 + 生产构建**：
 
    ```bash
    cd /workspace/157/frontend
    /opt/node-22/bin/npm run build
    # 结果：tsc 严格检查通过；vite 构建成功
-   #   dist/index.html 0.41 kB；assets/index-*.css 16.54 kB；assets/index-*.js 235.29 kB（gzip 76.26 kB）
+   #   dist/index.html 0.42 kB；assets/index-*.css 17.17 kB；assets/index-*.js ~266 kB（gzip ~86 kB）
    ```
 
-5. **实时服务冒烟**：启动 `uvicorn app.main:app --port 8000` 后实测：
+6. **实时服务冒烟**：启动 `uvicorn app.main:app` 后实测：
    `GET /api/health` → 200；`GET /` → 返回构建后的 `index.html`；`/assets/index-*.js` → 200；
-   `POST /api/auth/login`（linzy/chief_zhou）→ 签发令牌；`GET /api/author/manuscripts`、`GET /api/chief/editors` 带令牌返回正确数据。
+   `POST /api/auth/login`（linzy/chief_zhou）→ 签发令牌；`GET /api/transfer/journals` → 返回 TQ 与 DPS 两刊配置；
+   `GET /api/author/manuscripts`、`GET /api/chief/editors` 带令牌返回正确数据。
 
-一键复跑上述 1、2、4：`bash /workspace/157/scripts/verify.sh`。
+一键复跑上述 1、2、3、5：`bash /workspace/157/scripts/verify.sh`。
 
 ---
 
@@ -191,8 +289,9 @@ bash /workspace/157/scripts/verify.sh
 ├── README.md
 ├── scripts/
 │   ├── walkthrough.py          # 黄金剧本（TestClient，逐日日志 + 73 断言）
+│   ├── transfer_walkthrough.py # 跨刊转投样例（预接收协议 19 断言）
 │   ├── live_walkthrough.py    # 对真实 uvicorn 的 HTTP 走查适配器
-│   └── verify.sh              # 一键复跑测试/走查/前端构建
+│   └── verify.sh              # 一键复跑测试/走查/转投走查/前端构建
 ├── backend/
 │   ├── requirements.txt
 │   ├── pytest.ini
@@ -200,20 +299,23 @@ bash /workspace/157/scripts/verify.sh
 │   ├── app/
 │   │   ├── main.py             # FastAPI、异常处理、CORS、静态托管、启动播种
 │   │   ├── config.py / database.py / constants.py / security.py / clock.py
-│   │   ├── models.py           # 全部表与部分唯一索引（席位不变量）
+│   │   ├── models.py           # 全部表与部分唯一索引（席位/作品转投 不变量）
 │   │   ├── schemas.py / serializers.py / deps.py / visibility.py
 │   │   ├── anonymity.py        # 身份夹带扫描（实名/机构/邮箱/电话/身份栏目）
-│   │   ├── services.py         # 状态机与全部业务规则（原子占席、发放、完整性、撤稿、换人）
-│   │   ├── seed.py             # 9 个虚构账号 + 样例正文/图表/回避表
+│   │   ├── services.py         # 状态机与全部业务规则（原子占席、发放、完整性、撤稿、换人、冻结联动）
+│   │   ├── transfers.py        # 跨刊转投服务（预接收协议、许可、缺口、回环、激活、回执）
+│   │   ├── transfer_serializers.py  # 转投 DTO（按角色与同意范围裁剪）
+│   │   ├── transfer_scenario.py     # 转投样例驱动（19 检查）
+│   │   ├── seed.py             # 11 个虚构账号 + 两刊 + 样例正文/图表/回避表
 │   │   ├── scenario.py         # 可复用黄金剧本驱动（73 检查）
-│   │   └── routers/            # auth / demo / author / editor / reviewer / chief
-│   └── tests/                 # pytest 13 个用例
+│   │   └── routers/            # auth / demo / author / editor / reviewer / chief / transfer
+│   └── tests/                 # pytest 22 个用例（含 test_transfer.py / test_transfer_scenario.py）
 └── frontend/
     ├── package.json / vite.config.ts / tsconfig.json / index.html
     └── src/
         ├── main.tsx / App.tsx / api.ts / auth.tsx / styles.css
-        ├── components/         # ui.tsx（徽章/卡片/标签页/模态/useAsync）、Figures.tsx
-        └── pages/             # Login、CalendarPage、AuthorDashboard/Detail、
+        ├── components/         # ui.tsx、Figures.tsx、TransferPanel.tsx（转投详情/各角色面板）
+        └── pages/             # Login、CalendarPage、TransferConsole、AuthorDashboard/Detail、
                                # EditorDashboard/Detail、ReviewerDashboard/Detail、
                                # ChiefDashboard/ChiefWorkspace
 ```
@@ -226,6 +328,12 @@ bash /workspace/157/scripts/verify.sh
 - **权限**：会话令牌表认证；角色依赖 + 稿件归属/当前责任编辑实时校验；换人后旧编辑立即 403。
 - **数据不变量**：稿件版本与报告只增不改；每轮 `(round_id, slot_no)` 对正式任务建 SQLite 部分唯一索引，
   接受流程在每轮锁内“计数→占席”并捕获 `IntegrityError` 兜底并发。
-- **时钟**：模拟时间只进不退（重置演示数据除外），所有时间戳取时钟；超时由推进时钟/显式接口清扫。
+- **跨刊转投边界**：
+  - `transfer_requests` 对 `work_ref` 的“未结束状态”建部分唯一索引，**同一作品至多一条未结束转投** ⇒ 任一时刻至多一家刊物可开展正式审稿；
+  - 原刊冻结/关闭期间，`services.ensure_source_not_frozen` 在邀请、接受、交报告、提建议、签决定、提交返修处统一拦截（409）；任务不会双开；
+  - 转投 DTO（`transfer_serializers.py`）按角色与**同意范围**逐字段裁剪：**给编辑的保密意见固定不转**；未获审稿人许可的报告要点置空并注明原因；实名身份仅在作者同意时进入目标包；
+  - 禁止回环（目标不得是该作品曾归属过的刊物）；沿用报告必须经 `TransferImportedReport` 记原出处，避免同一报告计为两份独立意见；
+  - 原刊正式关闭不自动复活；目标拒收/承诺过期后由原刊编辑**明确解冻**或按既有终结决定关闭，不自动发出新学术结论。
+- **时钟**：模拟时间只进不退（重置演示数据除外），所有时间戳取时钟；超时由推进时钟/显式接口清扫；转投承诺过期同样在推进时钟时清扫。
 - 本系统为教学/验收用本地虚构平台：无真实邮件、无外部数据库、无任何自动评分或学术评价；
   口令与账号仅存在于本地 SQLite 种子中，不应作为任何生产配置。

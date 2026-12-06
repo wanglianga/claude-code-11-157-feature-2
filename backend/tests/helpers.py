@@ -4,6 +4,7 @@ from app.seed import CLEAN_CONTENT, FIGURES, DEMO_PASSWORD
 ALL_USERNAMES = [
     "linzy", "editor_chen", "editor_gu", "chief_zhou",
     "rev_wang", "rev_li", "rev_zhao", "rev_sun", "rev_he",
+    "reviewer_target_wang", "chief_target_qin",
 ]
 
 

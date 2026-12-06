@@ -9,8 +9,9 @@ from fastapi.staticfiles import StaticFiles
 
 from app import config
 from app.database import init_db
-from app.routers import author, auth, chief, demo, editor, reviewer
+from app.routers import author, auth, chief, demo, editor, reviewer, transfer
 from app.services import WorkflowError
+from app.transfers import TransferError
 
 app = FastAPI(
     title="学术期刊投稿与编务平台（本地虚构演示）",
@@ -49,6 +50,11 @@ async def workflow_error_handler(_: Request, exc: WorkflowError):
     return JSONResponse(status_code=exc.status, content={"detail": exc.message})
 
 
+@app.exception_handler(TransferError)
+async def transfer_error_handler(_: Request, exc: TransferError):
+    return JSONResponse(status_code=exc.status, content={"detail": exc.message})
+
+
 @app.exception_handler(RequestValidationError)
 async def validation_handler(_: Request, exc: RequestValidationError):
     return JSONResponse(status_code=422, content={"detail": "请求参数校验失败", "errors": exc.errors()})
@@ -65,6 +71,7 @@ app.include_router(author.router)
 app.include_router(editor.router)
 app.include_router(reviewer.router)
 app.include_router(chief.router)
+app.include_router(transfer.router)
 
 
 # 生产/容器形态：由同一进程托管 React 构建产物（HashRouter，任意路径均可）

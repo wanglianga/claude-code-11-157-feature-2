@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
-import { get, post, put, errText, MS_STATUS_COLOR, DECISION_COLOR } from '../api'
-import { Banner, Button, Card, Empty, Loading, StatusPill, Tabs, useAsync } from '../components/ui'
+import { get, post, put, errText, MS_STATUS_COLOR, DECISION_COLOR, TRANSFER_STATUS_COLOR } from '../api'
+import { Banner, Button, Card, Empty, Loading, Modal, StatusPill, Tabs, useAsync } from '../components/ui'
 import { DocText, FigureList } from '../components/Figures'
+import { TransferDetail } from '../components/TransferPanel'
 
-type TabKey = 'progress' | 'opinions' | 'prep' | 'revision' | 'decision'
+type TabKey = 'progress' | 'opinions' | 'transfer' | 'prep' | 'revision' | 'decision'
 
 export default function AuthorDetail() {
   const { id } = useParams()
@@ -13,11 +14,13 @@ export default function AuthorDetail() {
   const [tab, setTab] = useState<TabKey>('progress')
   const m = useAsync<any>(() => get(`/author/manuscripts/${mid}`), [mid])
   const ev = useAsync<{ events: any[] }>(() => get(`/demo/events?manuscript_id=${mid}`), [mid])
+  const transfers = useAsync<{ transfers: any[] }>(() => get('/transfer/mine'), [])
 
   if (m.loading || !m.data) return <Loading />
   const d = m.data
   const opinionCount = d.rounds.flatMap((r: any) => r.reports).length
   const reqCount = d.revision_package?.requirements?.length ?? 0
+  const myTransfers = (transfers.data?.transfers || []).filter((t: any) => t.source_manuscript_id === mid)
 
   return (
     <div>
@@ -38,6 +41,7 @@ export default function AuthorDetail() {
       <Tabs active={tab} onChange={(k) => setTab(k as TabKey)} tabs={[
         { key: 'progress', label: '进度与时间线' },
         { key: 'opinions', label: '开放意见', count: opinionCount },
+        { key: 'transfer', label: '跨刊转投', count: myTransfers.length || undefined },
         { key: 'prep', label: '准备稿（试改）', count: d.prep_drafts.length },
         { key: 'revision', label: '正式返修', count: reqCount || undefined },
         { key: 'decision', label: '决定信', count: d.decisions.length },
@@ -45,6 +49,7 @@ export default function AuthorDetail() {
 
       {tab === 'progress' && <ProgressTab d={d} events={ev.data?.events || []} />}
       {tab === 'opinions' && <OpinionsTab d={d} />}
+      {tab === 'transfer' && <AuthorTransferTab d={d} transfers={myTransfers} reloadTransfers={transfers.reload} reload={m.reload} />}
       {tab === 'prep' && <PrepTab d={d} onChanged={m.reload} />}
       {tab === 'revision' && <RevisionTab d={d} mid={mid} onChanged={m.reload} />}
       {tab === 'decision' && <DecisionTab d={d} />}
@@ -400,6 +405,131 @@ function RevisionTab({ d, mid, onChanged }: { d: any; mid: number; onChanged: ()
         </Card>
       )}
     </div>
+  )
+}
+
+/* ---------------- 跨刊转投 ---------------- */
+function AuthorTransferTab({ d, transfers, reloadTransfers, reload }: {
+  d: any; transfers: any[]; reloadTransfers: () => void; reload: () => void
+}) {
+  const [journals, setJournals] = useState<any[] | null>(null)
+  const [showNew, setShowNew] = useState(false)
+  const [selected, setSelected] = useState<number | null>(transfers[0]?.id ?? null)
+  const [busy, setBusy] = useState(false)
+  const [msg, setMsg] = useState<{ kind: string; text: string } | null>(null)
+
+  useEffect(() => {
+    get<{ journals: any[] }>('/transfer/journals').then((r) => setJournals(r.journals)).catch(() => setJournals([]))
+  }, [])
+
+  const activeTransfer = transfers.find((t: any) => t.id === selected)
+  const canInitiate = journals && !transfers.some((t: any) =>
+    ['draft', 'frozen', 'target_checking', 'commitment', 'awaiting_activation'].includes(t.status))
+
+  return (
+    <div>
+      <Banner kind="info">
+        责任编辑初审认为范围不符、尚未发出终结决定时，经作者同意可转到同一出版组另一刊。本平台采用
+        <strong>预接收（转投冻结）协议</strong>：原刊冻结 → 目标只读核查（≥2 日）→ 有期限条件接收承诺 → 原刊关闭回执 → 目标激活。
+        同一作品任一时刻至多一家刊物在办正式审稿；给编辑的保密意见默认且固定不转。
+      </Banner>
+      {msg && <Banner kind={msg.kind === 'success' ? 'success' : 'error'}>{msg.text}</Banner>}
+
+      <Card title={`本稿的跨刊转投（${transfers.length}）`} extra={
+        canInitiate ? <Button size="sm" onClick={() => setShowNew(true)}>＋ 发起跨刊转投</Button> : null
+      }>
+        {transfers.length === 0 ? <Empty text="尚未发起跨刊转投。若责任编辑认为范围与本刊不符，可在其同意转投后在此发起。" /> : (
+          <div className="item-list">
+            {transfers.map((t: any) => (
+              <div key={t.id} className="item-card" style={selected === t.id ? { borderColor: 'var(--brand)' } : undefined}
+                onClick={() => setSelected(t.id)}>
+                <div className="ic-top">
+                  <div className="small muted mono">{t.source_journal?.name} → {t.target_journal?.name}</div>
+                  <StatusPill label={t.status_label} color={TRANSFER_STATUS_COLOR[t.status]} />
+                </div>
+                <div className="ic-meta"><span>转投#{t.id}</span><span>作品 {t.work_ref}</span>
+                  {t.missing_fields?.length > 0 && <span>尚缺字段：{t.missing_fields.join('、')}</span>}</div>
+              </div>
+            ))}
+          </div>
+        )}
+      </Card>
+
+      {activeTransfer && (
+        <Card title={`转投办理详情 #${activeTransfer.id}`}>
+          <TransferDetail id={activeTransfer.id} role="author" embedded
+            onChanged={() => { reloadTransfers(); reload() }} />
+        </Card>
+      )}
+
+      <Modal open={showNew} title="发起跨刊转投（预接收协议）" onClose={() => setShowNew(false)} wide>
+        <NewTransferForm manuscriptId={d.id} roundId={d.rounds[d.rounds.length - 1]?.id}
+          journals={journals || []} onCancel={() => setShowNew(false)}
+          onCreated={(id) => { setShowNew(false); setSelected(id); setMsg({ kind: 'success', text: '转投已起草：请分别确认同意项，并为转交的评审意见取得原审稿人许可后提交。' }); reloadTransfers(); reload() }}
+          setBusy={setBusy} busy={busy} />
+      </Modal>
+    </div>
+  )
+}
+
+function NewTransferForm({ manuscriptId, roundId, journals, onCreated, onCancel }: {
+  manuscriptId: number; roundId?: number; journals: any[]
+  onCreated: (id: number) => void; onCancel: () => void; busy: boolean; setBusy?: any
+}) {
+  const srcJournalId = journals[0]?.id
+  const candidates = journals.filter((j) => j.id !== srcJournalId && j.group_code === (journals[0]?.group_code))
+  const [targetId, setTargetId] = useState<number | undefined>(candidates[0]?.id)
+  const [mtype, setMtype] = useState('')
+  const [body, setBody] = useState(true)
+  const [identity, setIdentity] = useState(false)
+  const [reports, setReports] = useState(true)
+  const [note, setNote] = useState('')
+  const [err, setErr] = useState('')
+  const [saving, setSaving] = useState(false)
+  const target = candidates.find((j) => j.id === targetId)
+
+  const submit = async () => {
+    if (!targetId) { setErr('请选择同一出版组内的目标刊'); return }
+    setSaving(true); setErr('')
+    try {
+      const created = await post<any>(`/transfer/manuscripts/${manuscriptId}`, {
+        target_journal_id: targetId, target_type: mtype || (target?.manuscript_types?.[0] || ''),
+        source_round_id: roundId, note,
+        scope_body: body, scope_identity: identity, scope_author_reports: reports,
+      })
+      onCreated(created.id)
+    } catch (e) { setErr(errText(e)) } finally { setSaving(false) }
+  }
+
+  return (
+    <>
+      {err && <Banner kind="error">{err}</Banner>}
+      <div className="form-row">
+        <label className="field"><span className="field-label">目标刊（同一出版组内）</span>
+          <select value={targetId ?? ''} onChange={(e) => setTargetId(Number(e.target.value))}>
+            {candidates.map((j) => <option key={j.id} value={j.id}>{j.name}（{j.code}）</option>)}
+            {candidates.length === 0 && <option value="">（同组内无可选目标刊）</option>}
+          </select></label>
+        <label className="field"><span className="field-label">目标刊稿件类型（由目标刊配置提供）</span>
+          <select value={mtype} onChange={(e) => setMtype(e.target.value)}>
+            {(target?.manuscript_types || []).map((t: string) => <option key={t} value={t}>{t}</option>)}
+          </select></label>
+      </div>
+      <div className="field">
+        <span className="field-label">材料转交范围（逐项同意）</span>
+        <label className="small"><input type="checkbox" style={{ width: 'auto' }} checked={body} onChange={(e) => setBody(e.target.checked)} /> 同意转交匿名正文与图表（必需）</label>
+        <label className="small"><input type="checkbox" style={{ width: 'auto' }} checked={identity} onChange={(e) => setIdentity(e.target.checked)} /> 同意转交作者实名身份（目标刊必填“identity”字段时建议勾选）</label>
+        <label className="small"><input type="checkbox" style={{ width: 'auto' }} checked={reports} onChange={(e) => setReports(e.target.checked)} /> 同意转交已向作者开放的评审意见（另需原审稿人逐份许可）</label>
+        <label className="small muted"><input type="checkbox" disabled style={{ width: 'auto' }} /> 给编辑的保密意见（默认不转，固定不可选）</label>
+      </div>
+      <label className="field"><span className="field-label">转投说明</span>
+        <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="如：原刊认为范围不符，未发终结决定，经同意转同组目标刊" /></label>
+      <div className="action-bar">
+        <Button variant="secondary" onClick={onCancel}>取消</Button>
+        <Button disabled={saving || !targetId} onClick={submit}>{saving ? '创建中…' : '创建转投（起草）'}</Button>
+      </div>
+      <p className="small muted mb-0">创建后仍可在起草阶段调整同意项；提交前须为计划转交的评审意见取得原审稿人对该目标刊的单独许可。</p>
+    </>
   )
 }
 

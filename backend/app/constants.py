@@ -103,3 +103,105 @@ SIM_BASE_ISO = "2026-03-02T09:00:00"
 
 # 邀请回复时限（模拟天）
 INVITATION_DEADLINE_DAYS = 5
+
+# ================================================================
+# 跨刊转投（同一出版组内两刊之间的稿件交接）
+# ----------------------------------------------------------------
+# 本系统只采用一种完整交接协议：**预接收（转投冻结）协议**
+#   draft → frozen（原刊转投冻结，禁止新正式审稿）
+#         → target_checking（目标刊只读核查，至少 TR_CHECK_DAYS 日）
+#         → commitment（目标刊出有期限的条件接收承诺）
+#         → source 确认关闭（回执）→ awaiting_activation
+#         → active（目标激活，正式归属移交）
+# 反例：作者中止 → cancelled；目标拒收 / 承诺过期 → failed。
+# 关键不变量：同一作品（work_ref）在任一时刻至多一家刊物处于
+# “可开展正式审稿”的在办状态；原刊一经正式关闭不自动复活。
+# ================================================================
+
+TRANSFER_PROTOCOL = "pre_acceptance"
+TRANSFER_PROTOCOL_LABEL = "预接收（转投冻结）协议"
+
+# —— 转投办理状态 ——
+TR_DRAFT = "draft"                             # 作者起草/填写同意项
+TR_FROZEN = "frozen"                           # 原刊转投冻结，目标尚未接收
+TR_TARGET_CHECKING = "target_checking"         # 目标已收包，只读核查中
+TR_COMMITMENT = "commitment"                   # 目标已出有期限条件接收承诺
+TR_AWAITING_ACTIVATION = "awaiting_activation"  # 原刊已关闭，待回执送达后激活
+TR_ACTIVE = "active"                           # 交接完成，目标激活
+TR_CANCELLED = "cancelled"                     # 作者中止（保留未采用核查记录）
+TR_FAILED = "failed"                           # 目标拒收 / 承诺过期 / 无法关闭
+
+TR_STATUS_LABELS = {
+    TR_DRAFT: "作者起草（同意项未齐）",
+    TR_FROZEN: "原刊转投冻结（禁止新审稿）",
+    TR_TARGET_CHECKING: "目标刊只读核查中",
+    TR_COMMITMENT: "目标条件接收承诺（有期限）",
+    TR_AWAITING_ACTIVATION: "原刊已关闭 · 待回执后激活",
+    TR_ACTIVE: "交接完成 · 目标已激活",
+    TR_CANCELLED: "作者中止（核查记录保留）",
+    TR_FAILED: "转投未成（需原刊明确处理）",
+}
+
+# 视为“未结束”的转投状态（受 work_ref 唯一约束保护，同一作品只允许一条）
+TR_OPEN_STATUSES = (TR_DRAFT, TR_FROZEN, TR_TARGET_CHECKING, TR_COMMITMENT,
+                    TR_AWAITING_ACTIVATION, TR_ACTIVE)
+
+# —— 材料转交范围 ——
+SCOPE_BODY = "body"                 # 匿名正文与图表
+SCOPE_IDENTITY = "identity"         # 作者实名身份（仅目标编务）
+SCOPE_AUTHOR_REPORTS = "author_reports"  # 已向作者开放的评审意见
+SCOPE_CONFIDENTIAL = "confidential"      # 给编辑的保密意见：默认不转、固定不转
+
+SCOPE_LABELS = {
+    SCOPE_BODY: "匿名正文与图表清单",
+    SCOPE_IDENTITY: "作者实名与机构身份",
+    SCOPE_AUTHOR_REPORTS: "给作者的已开放评审意见",
+    SCOPE_CONFIDENTIAL: "给编辑的保密意见（默认不转 · 固定）",
+}
+
+# —— 转投收据类型（两刊互传的收据账本）——
+RCPT_TARGET_RECEIVED = "target_received"
+RCPT_DUPLICATE_DELIVERY = "duplicate_delivery"
+RCPT_TARGET_REJECTED = "target_rejected"
+RCPT_COMMITMENT = "commitment"
+RCPT_SOURCE_CLOSURE = "source_closure"
+RCPT_ACTIVATION = "activation"
+RCPT_CARRIED_AWAY = "carried_away"
+RCPT_CANCELLED = "cancelled"
+
+RCPT_LABELS = {
+    RCPT_TARGET_RECEIVED: "目标刊收到材料包",
+    RCPT_DUPLICATE_DELIVERY: "目标刊收到重复材料包（幂等）",
+    RCPT_TARGET_REJECTED: "目标刊不予接收",
+    RCPT_COMMITMENT: "目标刊条件接收承诺",
+    RCPT_SOURCE_CLOSURE: "原刊正式关闭回执",
+    RCPT_ACTIVATION: "目标刊激活并接手",
+    RCPT_CARRIED_AWAY: "作者可带走材料与说明",
+    RCPT_CANCELLED: "作者中止转投",
+}
+
+# —— 核查记录类型 ——
+CHECK_SOURCE_SCOPE = "source_scope"       # 原刊初审：范围不符，同意转投
+CHECK_TARGET_MATERIAL = "target_material" # 目标刊：材料/字段核查
+
+CHECK_LABELS = {
+    CHECK_SOURCE_SCOPE: "原刊范围核查",
+    CHECK_TARGET_MATERIAL: "目标刊材料核查",
+}
+
+# —— 转投相关稿件 / 轮次状态 ——
+MS_TRANSFER_FROZEN = "transfer_frozen"     # 原刊转投冻结（禁止新正式审稿）
+MS_TRANSFER_CLOSED = "transfer_closed"     # 原刊已按转投正式关闭（不自动复活）
+MS_TRANSFER_ACTIVE = "transfer_active"     # 目标刊已激活接手的稿件状态
+RND_TRANSFER_FROZEN = "transfer_frozen"
+
+MS_STATUS_LABELS[MS_TRANSFER_FROZEN] = "转投冻结"
+MS_STATUS_LABELS[MS_TRANSFER_CLOSED] = "已转投关闭"
+MS_STATUS_LABELS[MS_TRANSFER_ACTIVE] = "转投接手（目标刊）"
+
+RND_STATUS_LABELS[RND_TRANSFER_FROZEN] = "转投冻结"
+
+# 目标刊材料核查最短天数（“核查需 2 日”）
+TR_CHECK_DAYS = 2
+# 条件接收承诺默认有效期（模拟天）
+TR_COMMITMENT_VALID_DAYS = 7

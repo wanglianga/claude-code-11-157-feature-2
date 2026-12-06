@@ -106,3 +106,69 @@ class WithdrawIn(BaseModel):
 
 class ResetIn(BaseModel):
     confirm: bool = False
+
+
+# ---------------- 跨刊转投 ----------------
+
+class TransferCreateIn(BaseModel):
+    target_journal_id: int
+    target_type: str = ""
+    source_round_id: int | None = None
+    note: str = ""
+    scope_body: bool = True
+    scope_identity: bool = False
+    scope_author_reports: bool = True
+
+
+class TransferConsentIn(BaseModel):
+    body: bool | None = None
+    identity: bool | None = None
+    author_reports: bool | None = None
+
+
+class TransferSuppIn(BaseModel):
+    note: str = ""
+    scope_body: bool | None = None
+    scope_identity: bool | None = None
+    scope_author_reports: bool | None = None
+
+
+class TransferReasonIn(BaseModel):
+    reason: str = ""
+
+
+class TransferClosureIn(BaseModel):
+    reason: str = ""
+    confirm: bool = False
+
+
+class TransferReceiveIn(BaseModel):
+    duplicate: bool = False
+
+
+class TransferCompleteIn(BaseModel):
+    missing_fields: list[str] = []
+    note: str = ""
+
+
+class TransferCommitmentIn(BaseModel):
+    valid_days: int = 7
+    terms: str = ""
+
+
+class TransferRejectIn(BaseModel):
+    reason: str = ""
+
+
+class TransferConsentReportIn(BaseModel):
+    granted: bool
+    reason: str = ""
+
+
+class TransferAdoptIn(BaseModel):
+    adopt: bool = True
+    note: str = ""
+
+
+class TransferResendIn(BaseModel):
+    note: str = ""

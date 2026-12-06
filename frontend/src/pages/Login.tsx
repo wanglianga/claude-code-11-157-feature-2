@@ -14,6 +14,8 @@ const DEMO_ACCOUNTS = [
   { username: 'rev_zhao', role: '审稿人（拒绝补人）', name: '赵启铭' },
   { username: 'rev_sun', role: '审稿人（回避表）', name: '孙岚' },
   { username: 'rev_he', role: '审稿人（回避表）', name: '何静姝' },
+  { username: 'reviewer_target_wang', role: '目标刊编辑（《数据出版研究》）', name: '许清和' },
+  { username: 'chief_target_qin', role: '目标刊主编（《数据出版研究》）', name: '秦之渌' },
 ]
 const PASSWORD = 'Demo@2026'
 const HOME: Record<string, string> = {

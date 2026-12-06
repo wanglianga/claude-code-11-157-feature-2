@@ -114,3 +114,25 @@ export function decisionLabel(v: string | null | undefined): string {
 export function recommendLabel(v: string | null | undefined): string {
   return (v && RECOMMEND_LABELS[v]) || v || ''
 }
+
+// ---- 跨刊转投状态与颜色 ----
+export const TRANSFER_STATUS_COLOR: Record<string, string> = {
+  draft: 'gray',
+  frozen: 'orange',
+  target_checking: 'blue',
+  commitment: 'gold',
+  awaiting_activation: 'blue',
+  active: 'green',
+  cancelled: 'gray',
+  failed: 'red',
+}
+export const CHECK_OUTCOME_LABELS: Record<string, string> = {
+  pending: '核查中',
+  completed: '核查完成',
+  retained_unused: '未采用（保留记录）',
+}
+export const TRANSFER_CAPABILITY_HINTS: Record<string, string> = {
+  source_editor: '原刊编辑视角',
+  target_editor: '目标刊编辑视角',
+  none: '无权',
+}

@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
-import { get, post, errText, ASG_STATUS_COLOR } from '../api'
+import { get, post, errText, ASG_STATUS_COLOR, TRANSFER_STATUS_COLOR } from '../api'
 import { Banner, Button, Card, Empty, Loading, Modal, StatusPill, useAsync } from '../components/ui'
 import { DocText, FigureList } from '../components/Figures'
 
@@ -11,6 +11,7 @@ export default function ReviewerDetail() {
   const aid = Number(id)
   const nav = useNavigate()
   const a = useAsync<any>(() => get(`/reviewer/assignments/${aid}`), [aid])
+  const consents = useAsync<{ transfers: any[] }>(() => get('/transfer/reviewer/consents'), [])
   const [notice, setNotice] = useState<{ kind: string; text: string } | null>(null)
   const [busy, setBusy] = useState(false)
   const [reasonOpen, setReasonOpen] = useState<null | 'reject' | 'exit'>(null)
@@ -70,6 +71,8 @@ export default function ReviewerDetail() {
       )}
 
       {d.report && <ReportView report={d.report} aid={aid} onDone={a.reload} />}
+
+      <ReviewerTransferConsents consents={consents.data?.transfers || []} reload={consents.reload} setNotice={setNotice} />
 
       <Modal open={reasonOpen !== null} title={reasonOpen === 'reject' ? '拒绝邀请' : '退出已接受任务'} onClose={() => setReasonOpen(null)}>
         <ReasonInput onCancel={() => setReasonOpen(null)} onSubmit={(reason) => {
@@ -219,6 +222,44 @@ function ReportView({ report, aid, onDone }: { report: any; aid: number; onDone:
         <textarea rows={3} placeholder="补充的保密意见（可选）……" value={conf} onChange={(e) => setConf(e.target.value)} />
       </div>
       <div className="action-bar"><Button size="sm" variant="primary" disabled={busy} onClick={addSupplement}>提交补充意见</Button></div>
+    </Card>
+  )
+}
+
+/* ---------------- 跨刊转投：报告向目标刊使用许可 ---------------- */
+function ReviewerTransferConsents({ consents, reload, setNotice }: {
+  consents: any[]; reload: () => void; setNotice: (n: any) => void
+}) {
+  const all = consents.flatMap((t: any) => (t.report_consents || []).map((c: any) => ({ ...c, transferId: t.id, target: t.target_journal_name, status: t.status })))
+  if (all.length === 0) return null
+  const act = async (transferId: number, reportId: number, granted: boolean) => {
+    try {
+      await post(`/transfer/${transferId}/reports/${reportId}/consent`, { granted, reason: granted ? '同意向指定目标刊使用' : '审稿人撤回许可' })
+      setNotice({ kind: 'success', text: granted ? '已许可向该目标刊使用' : '已撤回许可；未获许可内容不再送出' })
+      reload()
+    } catch (e) { setNotice({ kind: 'error', text: errText(e) }) }
+  }
+  return (
+    <Card title="跨刊转投：我的报告许可">
+      <Banner kind="warn">原刊若将您的报告转目标刊使用，须经<strong>您本人针对指定目标刊</strong>单独许可；作者同意不能替代您的授权。撤回后报告内容不再送出。</Banner>
+      {all.map((c: any) => (
+        <div key={`${c.transferId}-${c.reportId}`} className="opinion" style={{ marginBottom: 10 }}>
+          <div className="opinion-head">
+            <span className="alias">报告#{c.reportId}</span>
+            <span className="small muted">目标刊：{c.target}</span>
+            {c.revoked_at ? <StatusPill label="已撤回" color="red" />
+              : c.granted ? <StatusPill label="已许可" color="green" /> : <StatusPill label="待授权" color="orange" />}
+            {c.decision === 'adopted' && <StatusPill label="目标刊已沿用" color="green" />}
+          </div>
+          <div className="opinion-body">
+            {c.report && <div className="small muted">{c.report.public_summary}</div>}
+            <div className="action-bar">
+              {!c.granted && <Button size="sm" variant="success" onClick={() => act(c.transferId, c.reportId, true)}>同意向该目标刊使用</Button>}
+              {c.granted && !c.revoked_at && <Button size="sm" variant="danger" onClick={() => act(c.transferId, c.reportId, false)}>撤回许可</Button>}
+            </div>
+          </div>
+        </div>
+      ))}
     </Card>
   )
 }

@@ -5,6 +5,8 @@
 - 同一轮同一审稿人只有一条邀约记录（防重复接受形成第三任务）；
 - 稿件版本、评审报告均为只增不改的快照；补充意见、准备稿修改另留记录；
 - 给编辑的保密栏与可发作者栏是不同列，作者侧序列化器从不读取保密列。
+- 跨刊转投：同一作品（work_ref）至多一条“未结束”转投，由部分唯一索引兜底，
+  确保任一时刻至多一家刊物处于可开展正式审稿的在办状态。
 """
 from sqlalchemy import (
     Boolean,
@@ -32,6 +34,8 @@ class User(Base):
     display_name = Column(String(64), nullable=False)
     institution = Column(String(128), nullable=False, default="")
     title = Column(String(64), default="")
+    # 所属刊（编辑/主编按刊分权；作者/审稿人可为空）
+    journal_id = Column(Integer, ForeignKey("journals.id"), nullable=True, index=True)
     # 审稿人专业方向（JSON 数组字符串），如 ["信息可视化","图表设计"]
     expertise = Column(Text, default="[]")
     is_active = Column(Boolean, default=True, nullable=False)
@@ -86,6 +90,16 @@ class Manuscript(Base):
     status = Column(String(32), nullable=False, default="submitted", index=True)
     # 责任编辑（实时权限判断一律以此列为准；换人后旧编辑立即失权）
     responsible_editor_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
+
+    # —— 跨刊转投出处与归属 ——
+    # 稿件当前归属刊物（NULL=历史样例兼容，视同默认刊）；转投激活后改为目标刊
+    journal_id = Column(Integer, ForeignKey("journals.id"), nullable=True, index=True)
+    # 作品关联键：同一原创稿件跨刊共享同一 work_ref，用来禁止“回环”“同一报告算两份”
+    work_ref = Column(String(64), nullable=False, default="", index=True)
+    # 转投生成的稿件保留出处：源刊稿件号与源刊 id（首次投递为空）
+    origin_code = Column(String(32), default="")
+    origin_journal_id = Column(Integer, ForeignKey("journals.id"), nullable=True)
+    origin_transfer_id = Column(Integer, nullable=True)  # 产生本稿的转投记录 id
 
     # 投稿时的匿名正文（匿名补正阶段可修改；首轮开轮时快照为不可变版本）
     current_content = Column(Text, nullable=False, default="")
@@ -400,3 +414,181 @@ class PrepDraftVersion(Base):
     at = Column(String(32), nullable=False)
 
     draft = relationship("PrepDraft", back_populates="versions")
+
+
+# ================================================================
+# 跨刊转投（同一出版组内两刊交接） —— 预接收（转投冻结）协议
+# ================================================================
+
+class Journal(Base):
+    """虚构刊物配置：稿件类型、必填字段、报告接受规则等由刊配置提供。"""
+    __tablename__ = "journals"
+
+    id = Column(Integer, primary_key=True)
+    code = Column(String(16), unique=True, nullable=False)   # 刊代码，如 TQ / DPS
+    name = Column(String(96), nullable=False)                # 刊名，如《图情学报》
+    group_code = Column(String(32), nullable=False)          # 出版组，如 GK_GROUP
+    code_prefix = Column(String(16), nullable=False)         # 稿件号前缀，如 J2026 / S2026
+    chief_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    config_json = Column(Text, nullable=False, default="{}")  # 稿件类型/必填字段/报告接受规则
+    is_active = Column(Boolean, default=True, nullable=False)
+
+
+class TransferRequest(Base):
+    """一次跨刊转投办理：绑定稿件(work_ref)、源轮次、目标刊与材料范围。
+
+    状态机（预接收协议）：draft → frozen → target_checking → commitment
+    → awaiting_activation → active；中止 cancelled；未成 failed。
+    未结束状态由 (work_ref) 部分唯一索引保证同一作品至多一条，
+    从而“同一作品至多一家刊物处于可开展正式审稿的在办状态”。
+    """
+    __tablename__ = "transfer_requests"
+
+    id = Column(Integer, primary_key=True)
+    protocol = Column(String(24), nullable=False, default="pre_acceptance")
+    status = Column(String(32), nullable=False, default="draft", index=True)
+
+    work_ref = Column(String(64), nullable=False, index=True)
+    source_journal_id = Column(Integer, ForeignKey("journals.id"), nullable=False)
+    source_manuscript_id = Column(Integer, ForeignKey("manuscripts.id"), nullable=False, index=True)
+    source_round_id = Column(Integer, ForeignKey("review_rounds.id"), nullable=True)
+    source_editor_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    source_prior_status = Column(String(32), default="")     # 冻结前的原刊稿件状态（解冻时恢复）
+    target_journal_id = Column(Integer, ForeignKey("journals.id"), nullable=False)
+    target_editor_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    target_manuscript_type = Column(String(64), default="")
+    target_manuscript_id = Column(Integer, ForeignKey("manuscripts.id"), nullable=True)
+    target_manuscript_code = Column(String(32), default="")   # 目标生成的新稿件号
+
+    # 材料范围（JSON 布尔）：body / identity / author_reports；confidential 固定不转
+    scope_json = Column(Text, nullable=False, default="{}")
+    body_snapshot = Column(Text, default="")
+    figures_snapshot = Column(Text, default="[]")
+    identity_snapshot_json = Column(Text, default="{}")       # 实名身份快照（仅目标编务）
+    report_scope_note = Column(Text, default="")              # 缺报告/缺口说明
+
+    # 作者分别同意（正文 / 作者身份 / 给作者的评审意见）；给编辑的保密意见默认不转
+    consent_body = Column(Boolean, default=False, nullable=False)
+    consent_body_at = Column(String(32), nullable=True)
+    consent_identity = Column(Boolean, default=False, nullable=False)
+    consent_identity_at = Column(String(32), nullable=True)
+    consent_author_reports = Column(Boolean, default=False, nullable=False)
+    consent_author_reports_at = Column(String(32), nullable=True)
+
+    # 目标刊回执：缺字段清单、承诺
+    missing_fields_json = Column(Text, default="[]")          # 目标核查标出的尚缺字段（不伪装完整）
+    commitment_deadline = Column(String(32), nullable=True)
+    commitment_at = Column(String(32), nullable=True)
+    commitment_terms = Column(Text, default="")
+    commitment_decided_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+
+    # 原刊关闭与激活
+    source_closed_at = Column(String(32), nullable=True)
+    source_closed_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+    frozen_at = Column(String(32), nullable=True)
+    activated_at = Column(String(32), nullable=True)
+    cancelled_at = Column(String(32), nullable=True)
+    failed_at = Column(String(32), nullable=True)
+    fail_reason = Column(Text, default="")
+    needs_source_action = Column(Boolean, default=False, nullable=False)  # 冻结/失败后由原刊明确处理
+    request_note = Column(Text, default="")
+    duplicate_of_id = Column(Integer, ForeignKey("transfer_requests.id"), nullable=True)
+
+    created_at = Column(String(32), nullable=False)
+    updated_at = Column(String(32), nullable=False)
+
+    receipts = relationship("TransferReceipt", back_populates="transfer", order_by="TransferReceipt.id")
+    checks = relationship("TransferCheckRecord", back_populates="transfer", order_by="TransferCheckRecord.id")
+    report_consents = relationship("TransferReportConsent", back_populates="transfer", order_by="TransferReportConsent.id")
+    imported_reports = relationship("TransferImportedReport", back_populates="transfer", order_by="TransferImportedReport.id")
+
+    __table_args__ = (
+        # 同一作品至多一条“未结束”转投（active 视为已定稿归属，不在此列）。
+        Index(
+            "uq_work_open_transfer",
+            "work_ref",
+            unique=True,
+            sqlite_where=text(
+                "status IN ('draft','frozen','target_checking','commitment','awaiting_activation')"
+            ),
+        ),
+    )
+
+
+class TransferReceipt(Base):
+    """两刊相互传递的收据账本：目标收包、重复包、拒收、承诺、原刊关闭、激活、可带走材料。"""
+    __tablename__ = "transfer_receipts"
+
+    id = Column(Integer, primary_key=True)
+    transfer_id = Column(Integer, ForeignKey("transfer_requests.id"), nullable=False, index=True)
+    seq_no = Column(Integer, nullable=False, default=0)
+    kind = Column(String(24), nullable=False, index=True)
+    from_journal_id = Column(Integer, ForeignKey("journals.id"), nullable=True)
+    to_journal_id = Column(Integer, ForeignKey("journals.id"), nullable=True)
+    delivery_state = Column(String(16), nullable=False, default="delivered")  # delivered / lost
+    detail = Column(Text, default="")
+    at = Column(String(32), nullable=False)
+
+    transfer = relationship("TransferRequest", back_populates="receipts")
+
+
+class TransferCheckRecord(Base):
+    """两刊已做的核查：原刊范围核查、目标刊材料核查（保留为未采用记录，不宣称零成本）。"""
+    __tablename__ = "transfer_check_records"
+
+    id = Column(Integer, primary_key=True)
+    transfer_id = Column(Integer, ForeignKey("transfer_requests.id"), nullable=False, index=True)
+    journal_id = Column(Integer, ForeignKey("journals.id"), nullable=False)
+    kind = Column(String(24), nullable=False)                 # source_scope / target_material
+    checked_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+    checked_by_name = Column(String(64), default="")
+    started_at = Column(String(32), nullable=True)
+    day_index = Column(Integer, default=0)
+    outcome = Column(String(24), nullable=False, default="completed")  # pending / completed / retained_unused
+    material_state = Column(String(16), default="")           # complete / incomplete
+    note = Column(Text, default="")
+
+    transfer = relationship("TransferRequest", back_populates="checks")
+
+
+class TransferReportConsent(Base):
+    """原审稿人对“该份报告向指定目标刊使用”的单独许可；作者同意不能替代该授权。"""
+    __tablename__ = "transfer_report_consents"
+
+    id = Column(Integer, primary_key=True)
+    transfer_id = Column(Integer, ForeignKey("transfer_requests.id"), nullable=False, index=True)
+    report_id = Column(Integer, ForeignKey("review_reports.id"), nullable=False, index=True)
+    reviewer_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    target_journal_id = Column(Integer, ForeignKey("journals.id"), nullable=False)
+    granted = Column(Boolean, default=False, nullable=False)
+    granted_at = Column(String(32), nullable=True)
+    revoked_at = Column(String(32), nullable=True)
+    revoke_reason = Column(Text, default="")
+    decision = Column(String(24), nullable=False, default="pending")  # pending / adopted / declined
+    decision_note = Column(Text, default="")
+    decided_at = Column(String(32), nullable=True)
+
+    transfer = relationship("TransferRequest", back_populates="report_consents")
+
+    __table_args__ = (
+        UniqueConstraint("transfer_id", "report_id", name="uq_transfer_report_consent"),
+    )
+
+
+class TransferImportedReport(Base):
+    """目标刊沿用的报告记录：保留原报告出处，禁止回环导致同一报告被当作两份独立意见。"""
+    __tablename__ = "transfer_imported_reports"
+
+    id = Column(Integer, primary_key=True)
+    transfer_id = Column(Integer, ForeignKey("transfer_requests.id"), nullable=False, index=True)
+    source_report_id = Column(Integer, ForeignKey("review_reports.id"), nullable=False)
+    target_manuscript_id = Column(Integer, ForeignKey("manuscripts.id"), nullable=False, index=True)
+    target_journal_id = Column(Integer, ForeignKey("journals.id"), nullable=False)
+    provenance_label = Column(String(128), default="")        # 原报告出处说明
+    imported_at = Column(String(32), nullable=False)
+
+    transfer = relationship("TransferRequest", back_populates="imported_reports")
+
+    __table_args__ = (
+        UniqueConstraint("transfer_id", "source_report_id", name="uq_transfer_imported"),
+    )

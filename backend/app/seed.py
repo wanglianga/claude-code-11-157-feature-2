@@ -14,6 +14,7 @@ from app.constants import SIM_BASE_ISO
 from app.database import Base, SessionLocal, get_engine, init_db
 from app.models import (
     EditorAssignmentLog,
+    Journal,
     Manuscript,
     RecusalEntry,
     TimelineEvent,
@@ -23,12 +24,45 @@ from app.security import hash_password
 
 DEMO_PASSWORD = "Demo@2026"
 
+# —— 同一出版组内的两家虚构刊物 ——
+# 《图情学报》为原刊（样例稿 J2026-001 所在）；《数据出版研究》为同组目标刊。
+JOURNALS = [
+    {
+        "code": "TQ", "name": "《图情学报》", "group_code": "GK_GROUP", "code_prefix": "J2026",
+        "config": {
+            "manuscript_types": ["研究论文", "综述", "方法短文"],
+            "required_fields": ["title", "body", "abstract", "figures"],
+            "report_acceptance": {
+                "allow_partial": True,
+                "adopt_released": True,
+                "adopt_confidential": False,
+                "note": "仅沿用获得作者与原审稿人双重许可的可发报告；给编辑的保密意见不转。",
+            },
+        },
+    },
+    {
+        "code": "DPS", "name": "《数据出版研究》", "group_code": "GK_GROUP", "code_prefix": "S2026",
+        "config": {
+            "manuscript_types": ["数据研究论文", "方法短文", "案例报告"],
+            "required_fields": ["title", "body", "abstract", "figures", "identity"],
+            "report_acceptance": {
+                "allow_partial": True,
+                "adopt_released": True,
+                "adopt_confidential": False,
+                "note": "目标刊编辑核查后可逐份决定是否沿用获准报告；原刊拒稿理由不作为目标刊决定。",
+            },
+        },
+    },
+]
+
 ACCOUNTS = [
     # username, 角色, 姓名, 机构, 职称, 专业方向
     ("linzy", "author", "林知远", "星辰大学计算机学院", "副教授（通讯作者）", ["信息可视化", "学术传播"]),
     ("editor_chen", "editor", "陈砚秋", "《图情学报》编辑部", "责任编辑", ["信息可视化", "科学计量", "学术出版"]),
     ("editor_gu", "editor", "顾怀瑾", "《图情学报》编辑部", "责任编辑", ["人机交互", "期刊编务"]),
     ("chief_zhou", "chief", "周明衡", "《图情学报》", "主编 / 教授", ["科学计量学", "学术评价"]),
+    ("reviewer_target_wang", "editor", "许清和", "《数据出版研究》编辑部", "责任编辑", ["数据出版", "图表规范"]),
+    ("chief_target_qin", "chief", "秦之渌", "《数据出版研究》", "主编 / 研究员", ["数据科学", "学术出版"]),
     ("rev_wang", "reviewer", "王佩珊", "临澜大学设计学院", "教授", ["信息可视化", "图表设计", "视觉编码"]),
     ("rev_li", "reviewer", "李敬之", "衡川研究院信息研究所", "研究员", ["科学计量", "学术出版", "图表规范", "信息可视化"]),
     ("rev_zhao", "reviewer", "赵启铭", "北辰大学计算机学院", "副教授", ["人机交互", "可视化评估", "用户实验"]),
@@ -232,15 +266,39 @@ def seed_all(db: Session, reset: bool = False) -> dict:
         return {"skipped": True}
 
     now = SIM_BASE_ISO
+
+    # 同一出版组内的两家虚构刊物
+    journals: dict[str, Journal] = {}
+    for j in JOURNALS:
+        row = Journal(
+            code=j["code"], name=j["name"], group_code=j["group_code"],
+            code_prefix=j["code_prefix"], config_json=json.dumps(j["config"], ensure_ascii=False),
+            is_active=True,
+        )
+        db.add(row)
+        journals[j["code"]] = row
+    db.flush()
+    tq, dps = journals["TQ"], journals["DPS"]
+
+    # 账号所属刊：原刊编务归 TQ，目标刊编务归 DPS
+    JOURNAL_OF = {
+        "editor_chen": tq, "editor_gu": tq, "chief_zhou": tq,
+        "reviewer_target_wang": dps, "chief_target_qin": dps,
+    }
     users: dict[str, User] = {}
     for username, role, name, institution, title, expertise in ACCOUNTS:
+        jr = JOURNAL_OF.get(username)
         u = User(
             username=username, password_hash=hash_password(DEMO_PASSWORD),
             role=role, display_name=name, institution=institution, title=title,
             expertise=json.dumps(expertise, ensure_ascii=False), is_active=True, created_at=now,
+            journal_id=jr.id if jr else None,
         )
         db.add(u)
         users[username] = u
+    db.flush()
+    tq.chief_id = users["chief_zhou"].id
+    dps.chief_id = users["chief_target_qin"].id
     db.flush()
 
     author = users["linzy"]
@@ -252,6 +310,7 @@ def seed_all(db: Session, reset: bool = False) -> dict:
         author_id=author.id, author_real_name=author.display_name,
         author_institution=author.institution, corresponding_email="linzy@example.edu.cn",
         status="submitted", responsible_editor_id=editor.id,
+        journal_id=tq.id, work_ref="W-J2026-001",
         current_content=CLEAN_CONTENT + "\n\n" + LEAKY_TAIL,
         figures_json=json.dumps(FIGURES, ensure_ascii=False),
         created_at=now, updated_at=now,
@@ -277,7 +336,8 @@ def seed_all(db: Session, reset: bool = False) -> dict:
 
     db.add(TimelineEvent(
         at=now, day_index=1, type="seed", title="虚构样例数据初始化",
-        detail="9 个本地账号、1 份含匿名残留的投稿 J2026-001、正文与图表清单、作者回避表已就绪。",
+        detail="本地账号、1 份含匿名残留的投稿 J2026-001、正文与图表清单、作者回避表、"
+               "同组另一刊《数据出版研究》及跨刊转投配置已就绪。",
         actor_name="系统", manuscript_id=m.id,
     ))
     db.add(TimelineEvent(
@@ -313,7 +373,8 @@ def main():
     print(json.dumps(info, ensure_ascii=False, indent=2))
     print("\n测试账号（口令均为 %s）：" % DEMO_PASSWORD)
     for username, role, name, institution, _title, _exp in ACCOUNTS:
-        print(f"  {username:<12} [{role:<8}] {name} / {institution}")
+        print(f"  {username:<20} [{role:<8}] {name} / {institution}")
+    print("\n刊物（同一出版组 GK_GROUP）：" + "、".join(f"{j['name']}（{j['code']}）" for j in JOURNALS))
 
 
 if __name__ == "__main__":

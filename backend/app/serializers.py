@@ -94,6 +94,11 @@ def manuscript_base(m: Manuscript) -> dict:
         "anonymity_findings": loads_json(m.anonymity_findings, []),
         "anonymity_checked_at": m.anonymity_checked_at,
         "figures": figures_of(m),
+        "journal_id": m.journal_id,
+        "work_ref": m.work_ref,
+        "origin_code": m.origin_code,
+        "origin_journal_id": m.origin_journal_id,
+        "origin_transfer_id": m.origin_transfer_id,
     }
 
 

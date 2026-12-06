@@ -3,12 +3,14 @@
 所有业务时间戳都取自这里，保证样例剧本中“第2日意见 / 第3日试改 / 第5日决定”
 的可见时间可被确定性地复现与核验。推进日历时会触发邀约超时清扫。
 """
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta  # timedelta 亦供 transfers 等模块复用
 
 from sqlalchemy.orm import Session
 
 from app.constants import SIM_BASE_ISO
 from app.models import SimState, TimelineEvent
+
+timedelta = timedelta  # 显式导出，便于 `from app import clock as clock_mod; clock_mod.timedelta`
 
 _FMT = "%Y-%m-%d %H:%M"
 
@@ -84,16 +86,21 @@ def advance_clock(db: Session, days: int = 0, hours: int = 0, to: str | None = N
     # 推进后执行超时清扫（延迟导入避免循环依赖）
     from app.services import sweep_timeouts
     swept = sweep_timeouts(db, target)
+    from app.transfers import sweep_transfer_expiries
+    swept_transfer = sweep_transfer_expiries(db, target)
 
     add_event(
         db,
         type="clock_advance",
         title=f"日历推进至模拟第 {day_index(target)} 日",
-        detail=f"当前模拟时间 {fmt_dt(target)}" + (f"；自动处理超时邀约 {swept} 份" if swept else ""),
+        detail=(f"当前模拟时间 {fmt_dt(target)}"
+                + (f"；自动处理超时邀约 {swept} 份" if swept else "")
+                + (f"；自动处理过期转投承诺 {swept_transfer} 项" if swept_transfer else "")),
     )
     db.commit()
     payload = clock_payload(db)
     payload["swept_timeouts"] = swept
+    payload["swept_transfers"] = swept_transfer
     return payload
 
 
